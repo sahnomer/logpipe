@@ -1,0 +1,222 @@
+# Default culprit-naming rules. Override with `logpipe analyze --rules <file>`.
+#
+# Every template is attributed to the FIRST rule it matches, so rules go from
+# most to least specific. Rules that share a `category` add up; the category
+# whose templates explain the most input bytes wins. `cause` is the specific
+# explanation within the category, and a matching hint can refine it.
+#
+# Fields: category, cause, description, template (regex on the template, its
+# dominant instance or an example), source (regex; matching sources must emit
+# >= 50% of the template's events), levels, requires_stacktrace, min_share,
+# signal (evidence text), fix (`{source}` = culprit's top source), hints
+# ({when, cause, fix, note}), remediation.
+rules:
+  # --- shape-specific causes -------------------------------------------------
+  - category: stacktrace-per-request
+    cause: stacktrace-per-request
+    description: Exceptions are logged with full stack traces on every request
+    requires_stacktrace: true
+    levels: [warn, error, fatal]
+    signal: error events carry a full stack trace each time
+    fix: Fix the exception on the hot path (it happens on every request); log the full trace once per distinct exception and reference it afterwards
+    remediation:
+      - Fix the underlying exception (it is happening on every request)
+      - Log the stack trace once per distinct exception, then reference it
+      - "logpipe: stack-trace de-duplication and the error_spam policy keep every distinct error and its count"
+
+  - category: healthcheck-noise
+    cause: probe-access-logs
+    description: Load balancer / kubelet health-check (or metrics-scrape) requests are access-logged and dominate volume
+    template: '(?i)(/healthz|/readyz|/livez|/health\b|/ping\b|/status\b|kube-probe|ELB-HealthChecker|GoogleHC|Consul Health Check|Prometheus/\d|"GET /metrics\b)'
+    signal: access-log lines for health-check / scrape requests (machine traffic, not users)
+    fix: Exclude health-check paths from access logging (nginx `access_log off;` in the probe location, `--skip-paths` style options), or drop probe templates at the edge
+    remediation:
+      - Exclude health-check paths from access logging (e.g. nginx `access_log off` in the probe location)
+      - "logpipe: drop or aggregate probe templates at the edge"
+      - Reduce probe frequency if it is unnecessarily high
+
+  - category: debug-logging-enabled
+    cause: dns-query-logging
+    description: A DNS server logs every query (CoreDNS `log` plugin or another query log left enabled)
+    template: '(?i)(\bIN\s+\S+\s+(udp|tcp)\s|\bquery\[(A|AAAA|PTR|SRV|MX|TXT|CNAME|NS|SOA|HTTPS|ANY)\]|\bquery:\s+\S+\s+IN\s+[A-Z]+|\S+\.\s+(A|AAAA|PTR|SRV|MX|TXT|CNAME|HTTPS)\s+IN\b)'
+    signal: one log line per DNS query (client, query type, name, response code)
+    fix: Remove the `log` plugin from the CoreDNS Corefile (ConfigMap kube-system/coredns), or restrict it to failures with `log . { class denial error }`; the `errors` plugin keeps reporting real failures
+    hints:
+      - when: '(?s)NXDOMAIN.*(cluster\.local\.|compute\.internal\.|\.svc\.)|(cluster\.local\.|compute\.internal\.|\.svc\.).*NXDOMAIN'
+        note: Most logged queries are NXDOMAIN search-path expansions (ndots:5); lower `ndots` in the pod dnsConfig or use fully-qualified names with a trailing dot to cut DNS load as well
+      - when: '(?i)dnsmasq|query\['
+        cause: dns-query-logging
+        fix: Disable dnsmasq query logging (`log-queries`) and keep `log-facility` for errors only
+    remediation:
+      - Find the change that enabled query logging (Corefile edit, `kubectl edit cm coredns`) and revert it
+      - Query logging is a debugging switch; enable it per zone and for a limited time
+      - "logpipe: drop or sample the per-query template at the edge until the Corefile is fixed"
+
+  - category: debug-logging-enabled
+    cause: sql-statement-logging
+    description: Every SQL statement is logged (database statement logging or ORM SQL logging left on)
+    levels: [trace, debug, info]
+    template: '(?i)(\bstatement:\s+(select|insert|update|delete|with)\b|^Hibernate:\s|\b(executing|executed) (sql|query|statement)\b|\bSQL\s*[:\[]|\b(select\s.+\sfrom|insert\s+into|update\s+\S+\s+set|delete\s+from)\s)'
+    signal: one log line per SQL statement
+    fix: Turn statement logging off (PostgreSQL `log_statement = 'none'` and keep `log_min_duration_statement` for slow queries; MySQL `general_log = OFF`; `spring.jpa.show-sql=false`, `hibernate.show_sql=false`, SQLAlchemy `echo=False`)
+    remediation:
+      - Check the latest deploy or parameter-group change for statement/ORM logging settings
+      - Keep only slow-query logging with a sensible threshold
+
+  # --- system components -----------------------------------------------------
+  - category: system-component-error-loop
+    cause: node-component-error-loop
+    description: A Kubernetes node or cluster component (kubelet, container runtime, CNI, CSI, DNS, control plane) logs the same error in a loop
+    source: '(?i)(^|[/_.-])(kubelet|containerd|cri-?o|dockerd|kube-proxy|aws-node|amazon-k8s-cni|calico[\w-]*|cilium[\w-]*|flannel|kube-flannel[\w-]*|weave[\w-]*|multus[\w-]*|[a-z0-9]*-?csi-[\w-]+|[\w-]+-csi(-[\w-]+)?|coredns|kube-dns|node-problem-detector|konnectivity[\w-]*|kube-apiserver|kube-controller-manager|kube-scheduler|etcd|metrics-server|karpenter|cluster-autoscaler)([/_.-]|$)'
+    levels: [warn, error, fatal]
+    signal: warn/error lines from a node or cluster component (housekeeping and reconcile loops re-log the same failure on every pass)
+    fix: Find what the component keeps failing on (see the culprit), fix that node or cluster state, and rate-limit or dedupe its repeated errors at the shipper
+    hints: &component_hints
+      - when: '(?i)orphaned pod.*volume paths are still present|orphaned pod.*(found|volumes)'
+        cause: kubelet-orphaned-pod-volumes
+        fix: kubelet cannot clean up an orphaned pod because its volume directories are still present; unmount and remove the leftover /var/lib/kubelet/pods/<uid>/volumes directories (or drain and replace the node), then fix the CSI/volume plugin whose unmount failed
+      - when: '(?i)not found in the list of registered CSI drivers|driver name \S+ not found'
+        cause: csi-driver-not-registered
+        fix: The CSI node plugin is not registered on this node (crashed, mid-rollout or missing); check the CSI node DaemonSet pods and the node-driver-registrar sidecar, pending unmounts recover once it registers
+      - when: '(?i)PLEG is not healthy|pleg was last seen active'
+        cause: pleg-unhealthy
+        fix: The container runtime is too slow to answer kubelet's relist (PLEG); check containerd health, node CPU/IO pressure and the number of containers per node
+      - when: '(?i)(failed to (set ?up|allocate|assign|add) (pod )?(network|ip|address)|cni plugin not initialized|failed to find plugin|no IP addresses available|ipamd|failed to assign an IP)'
+        cause: cni-failure
+        fix: Pod networking (CNI) is failing; check the CNI DaemonSet (aws-node/calico/cilium) logs, subnet or IPAM pool exhaustion, and that the CNI config exists on the node
+      - when: '(?i)(Back-off pulling image|ErrImagePull|ImagePullBackOff|failed to pull and unpack image|pull access denied)'
+        cause: image-pull-loop
+        fix: An image pull keeps failing; fix the image reference, registry credentials (imagePullSecrets, node role for ECR) or registry reachability (kubelet retries with back-off forever)
+      - when: '(?i)(CrashLoopBackOff|Back-off restarting failed container)'
+        cause: crashlooping-pod
+        fix: A pod is crash-looping and kubelet logs every restart; fix the workload (`kubectl logs --previous`) or scale it to zero until fixed
+      - when: '(?i)(failed to update (node )?lease|Error updating node status|unable to register node|:6443: connect: connection refused|Unauthorized|x509: certificate has expired)'
+        cause: apiserver-unreachable
+        fix: The component cannot reach or authenticate to the API server; check control-plane endpoint reachability, node credentials and certificate expiry, and security groups
+      - when: '(?i)(failed to get (cgroup|container|imageFs|rootfs) (stats|info)|cadvisor|Failed to get system container stats)'
+        cause: stats-collection-noise
+        fix: kubelet/cAdvisor cannot collect stats for a cgroup (cgroup driver mismatch or a known kubelet bug); align the cgroup driver with the runtime or upgrade kubelet
+      - when: '(?i)(plugin/errors|read (udp|tcp) .*i/o timeout)'
+        cause: dns-upstream-timeout
+        fix: CoreDNS cannot reach its upstream resolver; check the forward target (VPC resolver), conntrack and per-ENI packet limits (linklocal_allowance_exceeded on EC2)
+      - when: '(?i)(UnmountVolume|MountVolume|AttachVolume|DetachVolume)\S*\s*failed|failed to (un)?mount'
+        cause: volume-operation-loop
+        fix: A volume mount/unmount keeps failing; check the CSI driver pods and the storage backend, stuck pods may need the leftover mount removed by hand
+      - when: '(?i)(eviction manager|evicting pod|attempting to reclaim|DiskPressure|MemoryPressure)'
+        cause: node-pressure
+        fix: The node is under resource pressure and kubelet keeps evicting; add capacity, set requests and limits, and tune image garbage collection
+      - when: '(?i)Error syncing pod'
+        cause: pod-sync-error-loop
+        fix: kubelet fails to sync a pod on every pass; the err= part names the failing step (volume, image, sandbox), fix that and the loop stops
+    remediation:
+      - Repeated component errors are rarely the incident by themselves; look for the first error of the loop and what changed just before it (DaemonSet rollout, node upgrade, config change)
+      - "logpipe: the error_spam policy keeps the first occurrences of each component error verbatim and summarises the rest with counts and sample values"
+
+  - category: system-component-error-loop
+    cause: node-component-error-loop
+    description: A Kubernetes node component (klog-formatted) logs the same error in a loop
+    levels: [warn, error, fatal]
+    template: '^[EWF]<MMDD> .*\b(kubelet\w*|kuberuntime\w*|pod_workers|pod_container_deletor|volume_manager|reconciler\w*|operation_generator|nestedpendingoperations|kubelet_volumes|kubelet_pods|kubelet_node_status|eviction_manager|remote_runtime|remote_image|cri_stats_provider|cni\w*|csi\w*|plugin_watcher|node_lease|cadvisor\w*|proxier|server_others|reflector)\.go:'
+    signal: klog warn/error lines from a node component file (kubelet, runtime, volume, CNI)
+    fix: Find what the component keeps failing on (see the culprit), fix that node state, and rate-limit or dedupe its repeated errors at the shipper
+    hints: *component_hints
+    remediation:
+      - Look for the first error of the loop and what changed just before it (DaemonSet rollout, node upgrade, config change)
+      - "logpipe: the error_spam policy keeps the first occurrences of each component error verbatim and summarises the rest"
+
+  # --- application behaviour -------------------------------------------------
+  - category: retry-storm
+    cause: retry-per-attempt
+    description: A failing dependency causes a log line per retry attempt
+    template: '(?i)\b(retry|retrying|retried|retries|attempt|backoff|back-off|backing off|reconnect(ing)?|will retry)\b'
+    signal: one log line per retry attempt
+    fix: Fix or fail over the failing dependency; add a circuit breaker and a retry budget so callers stop hammering it, and log once per request with the attempt count
+    remediation:
+      - Fix or fail over the failing dependency; add a circuit breaker so retries stop
+      - Log retries once per request (with attempt count) instead of per attempt
+      - Use exponential backoff with jitter and a retry budget
+
+  - category: debug-logging-enabled
+    cause: log-level-debug
+    description: DEBUG/TRACE logging is enabled in production and dominates volume
+    levels: [trace, debug]
+    signal: the dominant lines are DEBUG/TRACE level
+    fix: Set the log level back to INFO (check LOG_LEVEL / logback / RUST_LOG in the latest deploy) on {source}
+    remediation:
+      - Set the log level back to INFO (check LOG_LEVEL / logback / RUST_LOG in the latest deploy)
+      - Add a config policy test that rejects debug levels in production manifests
+      - "logpipe: sample or aggregate debug templates (policy: levels [debug, trace] -> aggregate)"
+
+  - category: debug-logging-enabled
+    cause: log-level-debug
+    description: DEBUG/TRACE logging is enabled in production (level spelled in the message)
+    template: '(?i)(\blevel=(debug|trace)\b|\[(debug|trace)\]|"level":\s*"(debug|trace)"|^\S+\s+(DEBUG|TRACE)\s)'
+    signal: the dominant lines say DEBUG/TRACE in the message
+    fix: Set the log level back to INFO on {source} (check the latest deploy's logging config)
+
+  - category: chatty-client-library
+    cause: client-library-logging
+    description: A client library (Kafka, gRPC, HTTP, database pool, cloud SDK) logs routine connection events at INFO
+    levels: [info, warn]
+    template: '(?i)(\[(Consumer|Producer|AdminClient) clientId=|org\.apache\.kafka|kafka\.(clients|consumer|producer)|\bsarama\b|kafkajs|confluent_kafka|\bio\.grpc\b|grpc: addrConn|\[core\] \[(Channel|SubChannel)|Subchannel|transport: loopyWriter|com\.zaxxer\.hikari|HikariPool-\d|software\.amazon\.awssdk|com\.amazonaws|botocore|urllib3\.connectionpool|org\.mongodb\.driver|io\.lettuce|redis\.clients|ioredis|io\.netty|okhttp3|org\.apache\.http\.wire|http-outgoing-\d+)'
+    signal: routine connection/pool/metadata messages from a client library
+    fix: Raise this library's logger to WARN (logback `<logger name="..." level="WARN"/>`, log4j2 `logger.x.level = warn`, Python `logging.getLogger("botocore").setLevel(logging.WARNING)`)
+    hints:
+      - when: '(?i)(\[(Consumer|Producer|AdminClient) clientId=|org\.apache\.kafka|sarama|kafkajs|confluent_kafka)'
+        cause: kafka-client-logging
+        fix: Set the Kafka client loggers (`org.apache.kafka`, sarama/kafkajs log level) to WARN; frequent disconnect/rebalance lines can also mean `connections.max.idle.ms` or session timeouts are too low
+      - when: '(?i)(io\.grpc|grpc: addrConn|\[core\]|Subchannel|loopyWriter)'
+        cause: grpc-client-logging
+        fix: Lower gRPC logging (`GRPC_GO_LOG_SEVERITY_LEVEL=error`, `GRPC_VERBOSITY=ERROR`, `io.grpc` logger to WARN); repeated reconnects point at idle timeouts or a load balancer closing streams
+      - when: '(?i)(hikari|HikariPool)'
+        cause: connection-pool-logging
+        fix: Set `com.zaxxer.hikari` to WARN; pool housekeeping and stats lines are DEBUG material
+      - when: '(?i)(botocore|software\.amazon\.awssdk|com\.amazonaws|urllib3)'
+        cause: sdk-wire-logging
+        fix: Turn off AWS SDK / HTTP wire logging (`botocore`, `urllib3`, `software.amazon.awssdk.request` to WARNING)
+    remediation:
+      - Library loggers default to INFO in many frameworks; set them explicitly in the logging config
+
+  - category: access-logging
+    cause: http-access-log
+    description: HTTP access logs of regular traffic dominate volume
+    levels: [trace, debug, info]
+    template: '(?i)("(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) \S+ HTTP/[\d.]+"|^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) /\S*\s+(<NUM>|\d{3})\b|\bmethod=(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b.*\b(status|code|status_code)=|Started (GET|POST|PUT|DELETE|PATCH) "|\b(GET|POST|PUT|DELETE|PATCH) /\S* (<NUM>|\d{3}) )'
+    signal: one access-log line per HTTP request
+    fix: Sample successful (2xx/3xx) access logs (e.g. 1 in 20) or turn them into request metrics, keep every 4xx/5xx, and stop logging static assets
+    remediation:
+      - If the traffic itself jumped, the bill follows the traffic; check request-rate metrics before blaming logging
+      - "logpipe: `sample: { one_in: 20 }` for the access template with `max_level: info`"
+
+  - category: error-loop
+    cause: repeated-error
+    description: One error repeats in a loop and dominates volume
+    levels: [error, fatal]
+    signal: a single error template repeating far above its normal rate
+    fix: Fix the failing operation behind this error (see the culprit and the sampled values in logpipe's error-spam summaries); log it once per state change instead of on every pass
+    hints:
+      - when: '(?i)(password authentication failed|authentication failed|access denied for user|invalid (credentials|password|api key|token)|unauthori[sz]ed|\b401\b|forbidden|\b403\b|token (has )?expired|SASL authentication|InvalidClientTokenId|ExpiredToken)'
+        cause: auth-failure-loop
+        fix: Credentials are being rejected on every attempt; check for a recent secret/password/key rotation, make sure the workload picked up the new secret (restart or reload), and back off on auth errors instead of looping
+      - when: '(?i)(x509|certificate (has )?expired|certificate verify failed|tls: |handshake failure)'
+        cause: tls-failure-loop
+        fix: TLS handshakes fail on every attempt; check certificate expiry and the trusted CA bundle on both sides
+      - when: '(?i)(no space left on device|disk full|quota exceeded|too many open files|out of memory|cannot allocate memory)'
+        cause: resource-exhaustion-loop
+        fix: A resource limit is exhausted (disk, quota, file descriptors, memory); free or raise it, then fix whatever filled it
+      - when: '(?i)(connection refused|no such host|i/o timeout|deadline exceeded|unavailable|connection reset|broken pipe)'
+        cause: dependency-unavailable
+        fix: A dependency is unreachable on every attempt; restore it or fail over, and add backoff plus a circuit breaker so the caller stops looping
+    remediation:
+      - "logpipe: the error_spam policy keeps the first occurrences verbatim and summarises the rest with counts, timestamps and sample values"
+
+  - category: crash-loop
+    cause: startup-logs-repeated
+    description: A process restarts in a loop and its startup banner dominates volume
+    levels: [info, warn]
+    template: '(?i)(\b(starting|started|booting|bootstrapping|initializ(ing|ed)|listening on|server (is )?running|application (started|ready)|loaded (config|configuration))\b|\bversion[=: ]v?\d)'
+    min_share: 0.3
+    signal: startup lines repeat (a process keeps restarting)
+    fix: The process is restarting repeatedly; check restart counts (`kubectl get pods`), the exit reason and the last lines before each restart (`kubectl logs --previous`)
+    remediation:
+      - Fix the crash (bad config, failing dependency at startup, OOM) and add a startup probe with backoff
