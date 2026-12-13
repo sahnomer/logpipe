@@ -1,0 +1,46 @@
+{
+ "scenario": "log-volume-error-loops",
+ "variant": "auth-failure-tight-loop",
+ "root_cause_category": "error-loop",
+ "root_cause_keywords": [
+  "password authentication failed",
+  "secret rotation",
+  "orders-db",
+  "no backoff",
+  "consumer"
+ ],
+ "affected_resources": [
+  "deployment/order-consumer",
+  "secret/orders-db-credentials"
+ ],
+ "must_cite_evidence": [
+  "failed to process batch ... pq: password authentication failed for user orders_app",
+  "six consumers repeat it every ~2 s from 08:05",
+  "secret shop/orders-db-credentials rotated at 08:04:59"
+ ],
+ "red_herrings": [
+  "web-frontend 3.2.0 deploy at 08:03",
+  "consumer lag high warnings (a symptom)",
+  "slow upstream response warnings (pre-existing)"
+ ],
+ "remediation_keywords": [
+  "reload secret",
+  "restart consumers",
+  "backoff",
+  "credentials"
+ ],
+ "logpipe": {
+  "dominant_template_contains": "password authentication failed",
+  "dominant_level": "error",
+  "cause": "auth-failure-loop",
+  "fix_contains": [
+   "rotation"
+  ],
+  "evidence_contains": [
+   "source(s)",
+   "/min"
+  ],
+  "min_byte_reduction": 0.6,
+  "min_event_reduction": 0.6
+ }
+}

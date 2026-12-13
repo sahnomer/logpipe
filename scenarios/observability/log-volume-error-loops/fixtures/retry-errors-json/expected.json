@@ -1,0 +1,42 @@
+{
+ "scenario": "log-volume-error-loops",
+ "variant": "retry-errors-json",
+ "root_cause_category": "retry-storm",
+ "root_cause_keywords": [
+  "503",
+  "retry",
+  "psp",
+  "per attempt",
+  "acme-pay"
+ ],
+ "affected_resources": [
+  "deployment/checkout-worker"
+ ],
+ "must_cite_evidence": [
+  "msg=charge request failed, will retry at ERROR, once per attempt (5 per order)",
+  "status 503 from acme-pay from 08:05"
+ ],
+ "red_herrings": [
+  "certificate expires in 21 days warnings",
+  "slow upstream response warnings (pre-existing)"
+ ],
+ "remediation_keywords": [
+  "circuit breaker",
+  "log once per request",
+  "retry budget",
+  "psp status"
+ ],
+ "logpipe": {
+  "dominant_template_contains": "will retry",
+  "dominant_level": "error",
+  "cause": "retry-per-attempt",
+  "fix_contains": [
+   "circuit breaker"
+  ],
+  "evidence_contains": [
+   "source(s)"
+  ],
+  "min_byte_reduction": 0.6,
+  "min_event_reduction": 0.6
+ }
+}

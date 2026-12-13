@@ -1,0 +1,43 @@
+id: log-volume-error-loops
+title: Log volume jumps and most of it is ERROR level
+category: observability
+severity: medium
+symptoms:
+  - Log ingestion bytes per minute jump ~3-4x within a minute (CloudWatch IncomingBytes / Loki ingester rate)
+  - Most of the new lines are ERROR level, so "never drop errors" shipper policies pass all of it through
+  - Error dashboards and alert counts explode while user-facing impact is unclear
+tags: [logging, cost, errors, kubelet, cni, retries, logfmt, json, noise]
+consumers: [logpipe]
+# Fixtures are generated deterministically by scripts/gen-error-loop-fixtures.py (stdlib Python).
+# Timeline (all variants): 2026-03-11T08:00Z to 08:15Z, the change lands at about 08:05Z.
+# Formats on purpose: klog + JSON (cni), logfmt (auth), JSON-in-message (retry).
+variants:
+  - id: cni-ip-exhaustion
+    summary: report-worker is scaled from 4 to 24 replicas by its HPA; the node subnets have no free IPs, so kubelet retries sandbox creation for every pending pod and logs three klog errors per attempt, while aws-node logs "no available IP/Prefix addresses"
+    root_cause: Pod IP exhaustion in the VPC CNI (subnet / warm pool too small for the scale-up)
+    distinguishing_evidence:
+      - 'Three kubelet error templates (remote_runtime.go, kuberuntime_sandbox.go, pod_workers.go "Error syncing pod, skipping") with "failed to assign an IP address to container", from three nodes'
+      - 'aws-node (ipamd) JSON errors "DataStore has no available IP/Prefix addresses" from 08:05'
+      - The loop starts right after the HPA SuccessfulRescale event (New size 24) at 08:04:50
+    remediation:
+      - Free or add pod IPs (larger or additional subnets, prefix delegation, tune WARM_IP_TARGET / MINIMUM_IP_TARGET), or cap the HPA until capacity exists
+      - At the shipper, keep the first kubelet errors per template and summarise the rest (they repeat per pending pod every ~20 s)
+  - id: auth-failure-tight-loop
+    summary: The orders-db password was rotated at 08:05; order-consumer (6 replicas) still uses the old secret and logs a logfmt ERROR for every batch it polls, with no backoff
+    root_cause: Credentials rotated without the consumer reloading them, plus a consumer loop that does not back off on authentication errors
+    distinguishing_evidence:
+      - 'One logfmt error template "failed to process batch ... pq: password authentication failed for user \"orders_app\"" from six pods at ~0.5/s each'
+      - The secrets rotator logs "rotated secret secret=shop/orders-db-credentials" at 08:04:59
+      - No retry/backoff wording in the lines; the loop is the consumer's poll loop
+    remediation:
+      - Roll the consumers (or enable secret reload) so they pick up the new credentials; rotate with overlap (old and new password valid together)
+      - Back off and alert on authentication errors instead of re-polling at full speed
+  - id: retry-errors-json
+    summary: The payment provider returns 503 from 08:05; checkout-worker logs one ERROR JSON line per attempt (5 attempts per order) plus a final failure per order
+    root_cause: Failing dependency (PSP 503) and per-attempt retry logging at ERROR level
+    distinguishing_evidence:
+      - 'Dominant JSON template msg="charge request failed, will retry" attempt=1..5 status=503 psp=acme-pay at ERROR'
+      - Successful "order charged" lines stop at 08:05
+    remediation:
+      - Add a circuit breaker and a retry budget for the PSP client; log once per order with the attempt count
+      - Fail over to the secondary PSP or queue charges while the provider is degraded
