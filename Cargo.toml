@@ -1,0 +1,32 @@
+[package]
+name = "logpipe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Lightweight log shipping agent that cuts log volume at the source with online Drain template mining"
+license = "Apache-2.0"
+
+[workspace]
+
+[lib]
+name = "logpipe"
+path = "src/lib.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+clap = { version = "4", features = ["derive"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+lto = "thin"
+codegen-units = 1
