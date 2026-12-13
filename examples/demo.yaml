@@ -1,0 +1,17 @@
+# Self-contained demo: synthetic production mix -> reduction -> stdout.
+#   cargo run --release -- run -c examples/demo.yaml
+# Watch summaries ("template repeated N times"), rate-spike and new-template flags,
+# and scrape http://127.0.0.1:9598/metrics for the reduction ratio.
+data_dir: ./data/demo
+sources:
+  - type: generator
+    rate: 2000          # events per second
+transforms:
+  - type: redact        # PII / secret masking (email, cards, AWS keys, tokens, ...)
+reduce:
+  window: 10s
+sinks:
+  - type: stdout
+    encoding: text
+metrics:
+  address: 127.0.0.1:9598

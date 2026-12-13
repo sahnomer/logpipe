@@ -1,0 +1,17 @@
+# Pipe anything in:  kubectl logs -f deploy/api | logpipe run -c examples/stdin.yaml
+#                    loggen stream --rate 5000 | logpipe run -c examples/stdin.yaml
+data_dir: ./data/stdin
+sources:
+  - type: stdin
+transforms:
+  - type: parse_json          # JSON lines -> fields (+ promotes msg/level/time)
+  - type: parse_logfmt        # logfmt lines too; non-matching lines pass through
+  - type: normalize_level
+    default: info
+reduce:
+  window: 10s
+sinks:
+  - type: stdout
+    encoding: json
+metrics:
+  enabled: false

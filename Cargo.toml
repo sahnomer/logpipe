@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.85"
 description = "Lightweight log shipping agent that cuts log volume at the source with online Drain template mining"
 license = "Apache-2.0"
+default-run = "logpipe"
 
 [workspace]
 
@@ -12,17 +13,32 @@ license = "Apache-2.0"
 name = "logpipe"
 path = "src/lib.rs"
 
+[[bin]]
+name = "logpipe"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 clap = { version = "4", features = ["derive"] }
+crc32fast = "1"
+glob = "0.3"
 humantime = "2"
 humantime-serde = "1"
+prometheus-client = "0.26"
 regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_norway = "0.9"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "io-std", "io-util", "net", "fs"] }
+tokio-util = "0.7"
 toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
