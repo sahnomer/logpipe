@@ -8,4 +8,5 @@
 
 pub mod event;
 pub mod pipeline;
+pub mod reduce;
 pub mod util;
