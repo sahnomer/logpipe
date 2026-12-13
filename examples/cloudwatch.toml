@@ -1,0 +1,31 @@
+# TOML works too. Ship reduced application logs to CloudWatch Logs.
+data_dir = "./data/cw"
+
+[[sources]]
+type = "file"
+id = "app"
+include = ["/var/log/app/*.log"]
+exclude = ["/var/log/app/*.gz"]
+
+[[transforms]]
+type = "parse_json"
+
+[[transforms]]
+type = "normalize_level"
+default = "info"
+
+[reduce]
+window = "10s"
+
+[[reduce.policy.rules]]
+name = "aggregate-debug"
+when = { max_level = "debug" }
+action = "aggregate"
+
+[[sinks]]
+type = "cloudwatch"
+log_group = "/app/prod"
+log_stream = "${HOSTNAME:-node-1}"
+region = "eu-west-1"
+encoding = "json"
+buffer = { max_bytes = 268435456 }

@@ -5,6 +5,7 @@
 //! handling live in the shared [`driver::SinkRunner`]. Adding a destination is
 //! one `impl Sink` plus a [`SinkKind`] variant.
 
+pub mod aws;
 pub mod buffer;
 pub mod driver;
 pub mod http;
@@ -91,6 +92,8 @@ pub enum SinkKind {
     Blackhole(local::BlackholeConfig),
     Loki(loki::LokiConfig),
     Otlp(otlp::OtlpConfig),
+    Cloudwatch(aws::cloudwatch::CloudWatchConfig),
+    S3(aws::s3::S3Config),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -115,6 +118,8 @@ impl SinkKind {
             SinkKind::Blackhole(_) => "blackhole",
             SinkKind::Loki(_) => "loki",
             SinkKind::Otlp(_) => "otlp",
+            SinkKind::Cloudwatch(_) => "cloudwatch",
+            SinkKind::S3(_) => "s3",
         }
     }
 
@@ -125,6 +130,9 @@ impl SinkKind {
                 BatchConfig::new(1000, 1 << 20, 100)
             }
             SinkKind::Loki(_) | SinkKind::Otlp(_) => BatchConfig::new(5000, 1 << 20, 1000),
+            // the planner splits further to honour PutLogEvents limits
+            SinkKind::Cloudwatch(_) => BatchConfig::new(10_000, 1 << 20, 5000),
+            SinkKind::S3(_) => BatchConfig::new(200_000, 16 << 20, 60_000),
         }
     }
 
@@ -135,6 +143,10 @@ impl SinkKind {
             SinkKind::Blackhole(_) => Box::new(local::BlackholeSink::default()),
             SinkKind::Loki(c) => Box::new(loki::LokiSink::new(c.clone())?),
             SinkKind::Otlp(c) => Box::new(otlp::OtlpSink::new(c.clone())?),
+            SinkKind::Cloudwatch(c) => {
+                Box::new(aws::cloudwatch::CloudWatchSink::from_config(c.clone())?)
+            }
+            SinkKind::S3(c) => Box::new(aws::s3::S3Sink::from_config(c.clone())?),
         })
     }
 }

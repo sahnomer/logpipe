@@ -199,7 +199,10 @@ sinks:
     endpoint: http://loki:3100
     batch: { max_events: 2000, max_bytes: 1048576, timeout: 2s }
     buffer: { max_bytes: 104857600 }
-  - type: stdout
+  - type: cloudwatch
+    log_group: /eks/prod
+    log_stream: node-1
+    region: eu-west-1
 metrics:
   address: 0.0.0.0:9598
 "#;
@@ -208,7 +211,7 @@ metrics:
     fn parses_full_yaml() {
         let cfg = Config::from_yaml(YAML).unwrap();
         assert_eq!(cfg.source_ids(), vec!["kubernetes-0", "nginx"]);
-        assert_eq!(cfg.sink_ids(), vec!["loki-0", "stdout-1"]);
+        assert_eq!(cfg.sink_ids(), vec!["loki-0", "cloudwatch-1"]);
         assert_eq!(cfg.transforms.len(), 3);
         assert_eq!(
             cfg.reduce.policy.rules[1].action,
