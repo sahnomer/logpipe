@@ -48,6 +48,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 tempfile = "3"
 
+[[bench]]
+name = "drain"
+harness = false
+
+[[bench]]
+name = "pipeline"
+harness = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
