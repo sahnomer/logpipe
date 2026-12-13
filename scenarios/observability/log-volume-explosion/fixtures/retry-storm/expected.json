@@ -1,0 +1,37 @@
+{
+  "scenario": "log-volume-explosion",
+  "variant": "retry-storm",
+  "root_cause_category": "retry-storm",
+  "root_cause_keywords": [
+    "retry",
+    "inventory-service",
+    "connection refused",
+    "per attempt"
+  ],
+  "affected_resources": [
+    "deployment/checkout-api",
+    "service/inventory-service"
+  ],
+  "must_cite_evidence": [
+    "retrying request to inventory-service",
+    "connection refused",
+    "rate spike"
+  ],
+  "red_herrings": [
+    "TLS certificate for payments.internal.example.com expires in 25 days"
+  ],
+  "remediation_keywords": [
+    "circuit breaker",
+    "backoff",
+    "fix inventory-service",
+    "log once per request"
+  ],
+  "logpipe": {
+    "dominant_template_contains": "retrying request to inventory-service",
+    "dominant_level": "info",
+    "expect_rate_spike": true,
+    "cause": "retry-per-attempt",
+    "min_byte_reduction": 0.7,
+    "min_event_reduction": 0.7
+  }
+}

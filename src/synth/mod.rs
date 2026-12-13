@@ -4,6 +4,8 @@
 //! Uses its own SplitMix64 PRNG so fixtures are byte-for-byte reproducible
 //! regardless of `rand` crate versions.
 
+pub mod scenarios;
+
 use chrono::{DateTime, Utc};
 
 use crate::event::{Level, LogEvent};

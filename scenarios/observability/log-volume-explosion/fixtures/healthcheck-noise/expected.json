@@ -1,0 +1,34 @@
+{
+  "scenario": "log-volume-explosion",
+  "variant": "healthcheck-noise",
+  "root_cause_category": "healthcheck-noise",
+  "root_cause_keywords": [
+    "health check",
+    "kube-probe",
+    "ELB-HealthChecker",
+    "probe period"
+  ],
+  "affected_resources": [
+    "deployment/storefront"
+  ],
+  "must_cite_evidence": [
+    "GET /healthz",
+    "kube-probe/1.29",
+    "periodSeconds 10 -> 1"
+  ],
+  "red_herrings": [
+    "occasional 502 from the storefront upstream"
+  ],
+  "remediation_keywords": [
+    "access_log off",
+    "probe period",
+    "drop health checks"
+  ],
+  "logpipe": {
+    "dominant_template_contains": "kube-probe/1.29",
+    "dominant_level": "info",
+    "cause": "probe-access-logs",
+    "min_byte_reduction": 0.45,
+    "min_event_reduction": 0.6
+  }
+}

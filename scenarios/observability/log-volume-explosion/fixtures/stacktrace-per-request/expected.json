@@ -1,0 +1,33 @@
+{
+  "scenario": "log-volume-explosion",
+  "variant": "stacktrace-per-request",
+  "root_cause_category": "stacktrace-per-request",
+  "root_cause_keywords": [
+    "stack trace",
+    "NullPointerException",
+    "every request",
+    "getAddress"
+  ],
+  "affected_resources": [
+    "deployment/orders-api"
+  ],
+  "must_cite_evidence": [
+    "Unhandled exception processing POST /api/v1/orders",
+    "NullPointerException"
+  ],
+  "red_herrings": [
+    "OrdersApplication restart 30s before the errors start"
+  ],
+  "remediation_keywords": [
+    "fix null address",
+    "log once",
+    "deduplicate stack traces"
+  ],
+  "logpipe": {
+    "dominant_template_contains": "Unhandled exception processing POST /api/v1/orders",
+    "dominant_level": "error",
+    "cause": "stacktrace-per-request",
+    "min_byte_reduction": 0.6,
+    "min_event_reduction": 0.1
+  }
+}

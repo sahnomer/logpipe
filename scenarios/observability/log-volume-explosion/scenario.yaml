@@ -1,0 +1,53 @@
+id: log-volume-explosion
+title: Log ingestion volume (and bill) explodes
+category: observability
+severity: medium
+symptoms:
+  - Log ingestion bytes per minute jump 5-10x within minutes (CloudWatch IncomingBytes / Loki ingester rate)
+  - Logging bill or ingestion quota alarms fire; Loki/CloudWatch may start throttling (429 / ThrottlingException)
+  - Log search becomes slow and noisy; real errors are hard to find
+tags: [logging, cost, finops, cloudwatch, loki, noise]
+consumers: [logpipe]
+# Fixtures are generated deterministically by scripts/gen-scenario-fixtures.sh.
+# Timeline (all variants): 2026-12-01T10:00Z to 10:15Z, the change lands at 10:05Z.
+variants:
+  - id: debug-left-on
+    summary: payments-api 2.8.0 was deployed with LOG_LEVEL=debug; four chatty DEBUG templates now dominate
+    root_cause: Debug logging enabled in a production deploy (log level config change shipped with the release)
+    distinguishing_evidence:
+      - Volume jump coincides exactly with "starting payments-api version=2.8.0 ... log_level=debug"
+      - Over 80% of bytes are DEBUG-level lines; the top template is "cache lookup key=user:<NUM> hit=<*> latency_us=<NUM>"
+      - Error and warning rates are unchanged (the service is healthy)
+    remediation:
+      - Revert LOG_LEVEL to info (and add a policy check that rejects debug levels in production manifests)
+      - At the edge, aggregate or sample DEBUG templates so a mistake cannot multiply the bill again
+  - id: retry-storm
+    summary: inventory-service is down; checkout-api logs one line per retry attempt (3 rounds x 4 attempts per request) plus a background sync job retrying every second
+    root_cause: Failing dependency + per-attempt retry logging without a circuit breaker
+    distinguishing_evidence:
+      - Top template "retrying request to inventory-service attempt=<NUM> backoff=<NUM> error=... connection refused" holds over 80% of bytes
+      - That template existed at a low baseline before 10:05 and its rate spikes more than 5x against the EWMA baseline
+      - inventory-service `up` drops to 0 at 10:05; checkout errors ("unavailable after 12 attempts") appear at the same time
+    remediation:
+      - Restore inventory-service; add a circuit breaker and a retry budget so callers stop hammering it
+      - Log retries once per request with the attempt count instead of once per attempt
+  - id: healthcheck-noise
+    summary: A Helm upgrade set probe periodSeconds from 10 to 1 and added ALB target groups; health-check access logs now dominate nginx output
+    root_cause: Health-check (kube-probe / ELB-HealthChecker) requests are access-logged at high frequency
+    distinguishing_evidence:
+      - The dominant template is the nginx access line for GET /healthz with user agent kube-probe/1.29, followed by ELB-HealthChecker/2.0 on /health
+      - Real user traffic (browser user agents) is flat across the change
+      - kube_pod_container_probe_period_seconds drops from 10 to 1 at 10:05
+    remediation:
+      - Disable access logging for health-check locations (nginx `access_log off;`) or filter probes at the agent
+      - Restore a sane probe period; probes every second rarely add safety
+  - id: stacktrace-per-request
+    summary: orders-api 3.4.0 throws a NullPointerException for guest checkouts and logs a ~3 KB Java stack trace on every such request
+    root_cause: An application bug logged with a full stack trace per request (exception on a hot path)
+    distinguishing_evidence:
+      - 'Few events but huge bytes: ERROR "Unhandled exception processing POST /api/v1/orders" with an identical ~30-frame (~3 KB) stack_trace field'
+      - Every trace has the same frames (same fingerprint); only the request_id differs
+      - Starts right after the OrdersApplication restart with version=3.4.0
+    remediation:
+      - Fix the null customer address for guest checkouts (Address.getCountry on null)
+      - Log the full stack trace once per distinct exception, then reference it (logpipe elides repeated traces but keeps every error event)
