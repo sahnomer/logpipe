@@ -1,0 +1,105 @@
+# logpipe as a node agent. Reads /var/log/containers via hostPath, keeps
+# checkpoints + disk buffer under /var/lib/logpipe on the node.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: logging
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: logpipe
+  namespace: logging
+  # On EKS, grant S3/CloudWatch access via IRSA / Pod Identity, e.g.:
+  # annotations:
+  #   eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/logpipe
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logpipe
+  namespace: logging
+data:
+  logpipe.yaml: |
+    data_dir: /var/lib/logpipe
+    sources:
+      - type: kubernetes
+        id: containers
+        exclude_namespaces: [kube-system, logging]
+        read_from: end
+    transforms:
+      - type: parse_json
+      - type: normalize_level
+        default: info
+      - type: redact
+    reduce:
+      window: 10s
+    sinks:
+      - type: loki
+        endpoint: http://loki-gateway.monitoring.svc
+        labels:
+          job: logpipe
+          node: ${NODE_NAME}
+          namespace: '{{ k8s.namespace }}'
+          container: '{{ k8s.container_name }}'
+          level: '{{ level }}'
+        buffer: { max_bytes: 536870912 }
+    metrics:
+      address: 0.0.0.0:9598
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: logpipe
+  namespace: logging
+  labels: { app.kubernetes.io/name: logpipe }
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: logpipe }
+  updateStrategy:
+    rollingUpdate: { maxUnavailable: 10% }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: logpipe }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9598"
+    spec:
+      serviceAccountName: logpipe
+      priorityClassName: system-node-critical
+      tolerations:
+        - operator: Exists          # run on every node, including tainted ones
+      terminationGracePeriodSeconds: 40   # > pipeline.shutdown_timeout (30s)
+      containers:
+        - name: logpipe
+          image: ghcr.io/example/logpipe:0.1.0
+          args: ["run", "--config", "/etc/logpipe/logpipe.yaml"]
+          env:
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+            - name: RUST_LOG
+              value: info
+          ports:
+            - { name: metrics, containerPort: 9598 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: metrics }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            runAsUser: 0                  # needs to read root-owned container logs
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL], add: [DAC_READ_SEARCH] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/logpipe }
+            - { name: varlog, mountPath: /var/log, readOnly: true }
+            - { name: state, mountPath: /var/lib/logpipe }
+      volumes:
+        - name: config
+          configMap: { name: logpipe }
+        - name: varlog
+          hostPath: { path: /var/log }
+        - name: state
+          hostPath: { path: /var/lib/logpipe, type: DirectoryOrCreate }

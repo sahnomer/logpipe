@@ -1,0 +1,74 @@
+# Node agent (DaemonSet): container logs -> parse -> redact -> reduce -> Loki + S3 archive.
+data_dir: /var/lib/logpipe
+
+sources:
+  - type: kubernetes             # /var/log/containers/*.log, CRI or docker json-file
+    id: containers
+    exclude_namespaces: [kube-system]
+    read_from: end               # first start: don't re-ship history; checkpoints after that
+
+transforms:
+  - type: parse_json
+  - type: normalize_level
+    default: info
+  - type: redact
+    presets: [email, credit_card, aws_access_key, aws_secret_key, bearer_token, jwt, password_pair]
+    rules:
+      - name: iban
+        pattern: '\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b'
+        replacement: '[IBAN]'
+  - type: filter
+    exclude:
+      - { field: message, matches: '^GET /metrics ' }   # Prometheus scrapes
+
+reduce:
+  window: 10s
+  protect_min_level: warn        # warn/error/fatal are never reduced
+  keep_new_templates: true       # first occurrence of every template is forwarded
+  drain:
+    sim_threshold: 0.4
+    max_clusters: 20000
+    masking:                     # extra maskers on top of numbers/IPs/UUIDs/hex/timestamps
+      - { regex: 'order-[A-Z0-9]{8}', mask: '<ORDER>' }
+  policy:
+    rules:
+      - name: drop-health-checks
+        when: { message: '"(kube-probe|ELB-HealthChecker)/', max_level: info }   # raw message: Drain may merge probe lines into a generic access-log template
+        action: drop
+      - name: aggregate-debug
+        when: { max_level: debug }
+        action: aggregate
+      - name: sample-chatty-access-logs
+        when: { fields: { k8s.container_name: nginx }, min_window_count: 20 }
+        action: { sample: { one_in: 20 } }
+      - name: aggregate-chatty-info
+        when: { max_level: info, min_window_count: 3 }
+        action: aggregate
+    default_action: keep
+  anomaly:
+    new_template: { enabled: true, warmup: 5m }
+    spike: { enabled: true, factor: 5.0, min_count: 50, ewma_alpha: 0.3, warmup_windows: 6 }
+
+sinks:
+  - type: loki
+    id: loki
+    endpoint: ${LOKI_URL:-http://loki-gateway.monitoring:80}
+    tenant_id: ${LOKI_TENANT:-prod}
+    labels:
+      job: logpipe
+      cluster: ${CLUSTER_NAME:-prod-eks-1}
+      namespace: '{{ k8s.namespace }}'
+      container: '{{ k8s.container_name }}'
+      level: '{{ level }}'
+    batch: { max_events: 5000, max_bytes: 1048576, timeout: 1s }
+    buffer: { max_bytes: 536870912 }       # 512 MiB on-disk spill when Loki is down
+
+  - type: s3
+    id: archive
+    bucket: ${ARCHIVE_BUCKET:-example-log-archive}
+    region: ${AWS_REGION:-eu-west-1}
+    key_prefix: 'logs/cluster=prod-eks-1/year=%Y/month=%m/day=%d/hour=%H/'
+    batch: { max_events: 200000, max_bytes: 16777216, timeout: 60s }
+
+metrics:
+  address: 0.0.0.0:9598
