@@ -9,4 +9,5 @@
 pub mod event;
 pub mod pipeline;
 pub mod reduce;
+pub mod transforms;
 pub mod util;
