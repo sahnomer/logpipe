@@ -352,6 +352,8 @@ impl DiagnosisRules {
             .map(|n| expand(n, culprit))
             .collect();
         remediation.extend(rule.remediation.iter().map(|r| expand(r, culprit)));
+        // General advice the specific fix already gives.
+        remediation.retain(|r| !fix.starts_with(r.as_str()));
 
         Some(Finding {
             category: rule.category.clone(),
@@ -551,6 +553,37 @@ mod tests {
         let f = diagnose_one(r);
         assert_eq!(f.category, "system-component-error-loop");
         assert_eq!(f.cause, "crashlooping-pod");
+    }
+
+    #[test]
+    fn a_collector_reading_its_own_output_is_a_feedback_loop() {
+        let nested = r#"[0] kube.var.log: {"log"=>"{\\\"log\\\":\\\"[0] kube.var.log ...\\\"}"}"#;
+        let own = from(
+            t(1, nested, Level::Info, 0.7, false),
+            "logging/fluent-bit-9xk2m/fluent-bit",
+        );
+        let f = diagnose_one(own);
+        assert_eq!(f.category, "collector-feedback-loop");
+        assert!(f.fix.contains("Exclude"), "{}", f.fix);
+
+        // A collector that cannot reach its backend is an error loop, not a feedback loop.
+        let backend_down = from(
+            t(
+                1,
+                "failed to flush chunk, retry in <NUM> seconds",
+                Level::Warn,
+                0.7,
+                false,
+            ),
+            "logging/fluent-bit-9xk2m/fluent-bit",
+        );
+        assert_ne!(
+            diagnose_one(backend_down).category,
+            "collector-feedback-loop"
+        );
+        // An application that logs nested JSON is not a collector.
+        let app = from(t(1, nested, Level::Info, 0.7, false), "shop/api-1/app");
+        assert_ne!(diagnose_one(app).category, "collector-feedback-loop");
     }
 
     #[test]

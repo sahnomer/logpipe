@@ -63,6 +63,20 @@ rules:
       - Check the latest deploy or parameter-group change for statement/ORM logging settings
       - Keep only slow-query logging with a sensible threshold
 
+  # --- the log pipeline itself -----------------------------------------------
+  - category: collector-feedback-loop
+    cause: collector-tails-own-logs
+    description: The log collector ships its own output and logs about it again, so every line creates the next one
+    source: '(?i)(^|[/_.-])(fluent-?bit|fluentd|promtail|alloy|grafana-agent|vector|filebeat|logstash|otel-?col\w*|otel-collector[\w-]*|opentelemetry-collector[\w-]*|datadog-agent|cloudwatch-agent|logpipe)([/_.-]|$)'
+    # The collector prints either a record it has shipped (quotes escaped twice or more) or the path
+    # of a collector's own log file.
+    template: '(?i)(\\{3,}"|/var/log/(containers|pods)/\S*(fluent-?bit|fluentd|promtail|alloy|grafana-agent|vector|filebeat|otel|opentelemetry|logpipe))'
+    signal: the collector's own lines contain already collected log records or the path of a collector log file
+    fix: Exclude the collector's own pods from its input (Fluent Bit `Exclude_Path *fluent-bit*`, Vector `exclude_paths_glob_patterns`, OpenTelemetry filelog `exclude`, Promtail/Alloy `action = drop` on its own pod label) and turn off its stdout/debug output
+    remediation:
+      - Remove debug or stdout outputs from the collector's pipeline; that is usually what closes the loop
+      - "logpipe: the kubernetes source skips its own pod by default (`exclude_self`)"
+
   # --- system components -----------------------------------------------------
   - category: system-component-error-loop
     cause: node-component-error-loop
