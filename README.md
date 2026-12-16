@@ -156,6 +156,10 @@ pipeline:
   shutdown_timeout: 30s
 ```
 
+The `kubernetes` source skips the log file of the pod logpipe runs in, because a collector that tails
+its own output feeds every line back into itself. It takes the pod name from `POD_NAME` (set in
+`deploy/kubernetes/daemonset.yaml`) or `HOSTNAME`; `exclude_self: false` turns this off.
+
 ## The reduction engine
 
 ```
@@ -238,6 +242,7 @@ Set `error_spam: { enabled: false }` to forward every warn+ line again.
 
    | category | causes (examples) | recognised from |
    |---|---|---|
+   | `collector-feedback-loop` | `collector-tails-own-logs` | a log collector's own lines that contain already collected records, or the path of a collector's log file |
    | `debug-logging-enabled` | `log-level-debug`, `dns-query-logging`, `sql-statement-logging` | DEBUG/TRACE level; per-query DNS lines (CoreDNS `log`, dnsmasq, BIND, Unbound); one line per SQL statement |
    | `healthcheck-noise` | `probe-access-logs` | access lines for `/healthz`, `kube-probe`, `ELB-HealthChecker`, scrapes |
    | `access-logging` | `http-access-log` | access lines of regular traffic (CLF, `METHOD /path status`, `method=… status=…`) |
@@ -325,6 +330,12 @@ blind**, so these numbers are not an unbiased measure; a second blind set is nee
 | kubelet-orphaned-pod-spam | −7.9% → −64.0% | −3.0% → −70.2% | noisy-template → system-component-error-loop / kubelet-orphaned-pod-volumes |
 | coredns-query-logging | −64.2% → −64.2% | −64.1% → −64.0% | noisy-template → debug-logging-enabled / dns-query-logging |
 
+On a second held-out set, blind when it was measured, logpipe pointed at the right log source but only
+named a generic category, and it cut a collector feedback loop by just 1%. This release adds the
+`collector-feedback-loop` diagnosis and stops logpipe from causing such a loop itself. Deduplicating
+another collector's loop is still an open problem: each pass nests and re-escapes the line, so the
+copies do not share a template.
+
 With the probe-drop rule from `examples/kubernetes-node.yaml`, healthcheck-noise goes to
 −75.2% events and −65.9% bytes.
 
@@ -404,3 +415,7 @@ These are MVP choices, stated plainly:
   `host` field; plain-text logs without one are classified by template shape only.
 - Next steps: an LLM-assisted explanation of findings for a downstream incident-triage agent,
   persisted Drain snapshots, and a per-tenant cost model (bytes → $) in the diagnosis.
+
+## License
+
+[MIT](LICENSE)
