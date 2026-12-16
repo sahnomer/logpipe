@@ -24,6 +24,10 @@ pub struct KubernetesSourceConfig {
     /// Namespaces to skip entirely (turned into exclude globs).
     #[serde(default)]
     pub exclude_namespaces: Vec<String>,
+    /// Skip the log file of the pod logpipe itself runs in. A collector that tails its own output
+    /// feeds every line it prints back into itself.
+    #[serde(default = "default_exclude_self")]
+    pub exclude_self: bool,
     /// Upper bound for a reassembled partial line.
     #[serde(default = "default_max_partial")]
     pub max_partial_bytes: usize,
@@ -33,25 +37,46 @@ fn default_max_partial() -> usize {
     1024 * 1024
 }
 
+fn default_exclude_self() -> bool {
+    true
+}
+
 pub const DEFAULT_GLOB: &str = "/var/log/containers/*.log";
 
 pub fn build(mut cfg: KubernetesSourceConfig) -> FileSource {
-    if cfg.file.include.is_empty() {
-        cfg.file.include.push(DEFAULT_GLOB.into());
-    }
-    for ns in &cfg.exclude_namespaces {
-        for inc in &cfg.file.include.clone() {
-            let dir = Path::new(inc).parent().unwrap_or(Path::new("/"));
-            cfg.file
-                .exclude
-                .push(dir.join(format!("*_{ns}_*.log")).display().to_string());
-        }
-    }
+    // `POD_NAME` (downward API) also works with hostNetwork, where HOSTNAME is the node's name.
+    let own_pod = ["POD_NAME", "HOSTNAME"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+    apply_globs(&mut cfg, own_pod.as_deref());
     let max_partial = cfg.max_partial_bytes;
     let factory: DecoderFactory = Arc::new(move |path: &Path| {
         Box::new(CriDecoder::new(PodMeta::from_path(path), max_partial)) as Box<dyn LineDecoder>
     });
     FileSource::new(cfg.file, factory)
+}
+
+/// Default include, and exclude globs for skipped namespaces and logpipe's own pod.
+fn apply_globs(cfg: &mut KubernetesSourceConfig, own_pod: Option<&str>) {
+    if cfg.file.include.is_empty() {
+        cfg.file.include.push(DEFAULT_GLOB.into());
+    }
+    let mut skip: Vec<String> = cfg
+        .exclude_namespaces
+        .iter()
+        .map(|ns| format!("*_{ns}_*.log"))
+        .collect();
+    if cfg.exclude_self
+        && let Some(pod) = own_pod
+    {
+        skip.push(format!("{pod}_*.log"));
+    }
+    for inc in &cfg.file.include {
+        let dir = Path::new(inc).parent().unwrap_or(Path::new("/"));
+        cfg.file
+            .exclude
+            .extend(skip.iter().map(|s| dir.join(s).display().to_string()));
+    }
 }
 
 /// Pod identity parsed from a `/var/log/containers` file name.
@@ -231,15 +256,24 @@ mod tests {
     }
 
     #[test]
-    fn exclude_namespaces_become_globs() {
-        let cfg: KubernetesSourceConfig =
-            serde_norway::from_str("exclude_namespaces: [kube-system]\n").unwrap();
-        let src = build(cfg);
-        let _ = src; // build succeeds with default include
-        let cfg: KubernetesSourceConfig = serde_norway::from_str(
-            "include: ['/logs/*.log']\nexclude_namespaces: [kube-system]\nread_from: end\n",
-        )
-        .unwrap();
-        assert_eq!(cfg.file.read_from, super::super::file::ReadFrom::End);
+    fn excluded_namespaces_and_own_pod_become_globs() {
+        let globs = |yaml: &str, own_pod: Option<&str>| {
+            let mut cfg: KubernetesSourceConfig = serde_norway::from_str(yaml).unwrap();
+            apply_globs(&mut cfg, own_pod);
+            cfg.file.exclude
+        };
+        assert_eq!(
+            globs("exclude_namespaces: [kube-system]\n", Some("logpipe-x7k2p")),
+            [
+                "/var/log/containers/*_kube-system_*.log",
+                "/var/log/containers/logpipe-x7k2p_*.log"
+            ]
+        );
+        assert_eq!(
+            globs("include: ['/logs/*.log']\n", Some("logpipe-x7k2p")),
+            ["/logs/logpipe-x7k2p_*.log"]
+        );
+        assert!(globs("exclude_self: false\n", Some("logpipe-x7k2p")).is_empty());
+        assert!(globs("{}", None).is_empty());
     }
 }

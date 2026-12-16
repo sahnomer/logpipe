@@ -72,11 +72,13 @@ spec:
       terminationGracePeriodSeconds: 40   # > pipeline.shutdown_timeout (30s)
       containers:
         - name: logpipe
-          image: ghcr.io/example/logpipe:0.1.0
+          image: ghcr.io/example/logpipe:1.1.0
           args: ["run", "--config", "/etc/logpipe/logpipe.yaml"]
           env:
             - name: NODE_NAME
               valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+            - name: POD_NAME            # the kubernetes source skips this pod's own logs
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
             - name: RUST_LOG
               value: info
           ports:
