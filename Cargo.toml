@@ -1,10 +1,10 @@
 [package]
 name = "logpipe"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Lightweight log shipping agent that cuts log volume at the source with online Drain template mining"
-license = "Apache-2.0"
+license = "MIT"
 default-run = "logpipe"
 
 [workspace]

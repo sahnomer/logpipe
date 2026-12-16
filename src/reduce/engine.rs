@@ -696,7 +696,7 @@ impl ReductionEngine {
             Action::Sample { one_in } => {
                 let n = u64::from(one_in.max(1));
                 state.sample_counter += 1;
-                if (state.sample_counter - 1) % n == 0 {
+                if (state.sample_counter - 1).is_multiple_of(n) {
                     state.counters.kept += 1;
                     self.stats.kept += 1;
                     ev.meta_mut().insert("sample_rate".into(), Value::from(n));
@@ -1102,7 +1102,7 @@ impl SpamAgg {
         self.fields.retain(|k, v| ev.fields.get(k) == Some(v));
         // sample the actual values behind the template's variable positions
         // (every occurrence at first, then 1 in 16: this runs on the hot path)
-        let sample = self.count <= SLOT_SAMPLE_ALL || self.count % SLOT_SAMPLE_EVERY == 0;
+        let sample = self.count <= SLOT_SAMPLE_ALL || self.count.is_multiple_of(SLOT_SAMPLE_EVERY);
         if sample {
             self.sampled += 1;
         }
